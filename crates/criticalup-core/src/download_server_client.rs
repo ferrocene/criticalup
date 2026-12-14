@@ -182,7 +182,7 @@ impl DownloadServerClient {
         let data = self.cacheable(url.clone(), cache_key).await?;
 
         let expected_checksum = &artifact.sha256;
-        let actual_checksum: Vec<u8> = Sha256::digest(&data).into();
+        let actual_checksum = Sha256::digest(&data).to_vec();
         if actual_checksum != *expected_checksum {
             return Err(Error::DownloadServerError {
                 url,
@@ -372,6 +372,7 @@ mod tests {
         SAMPLE_AUTH_TOKEN_NAME,
     };
     use criticaltrust::keys::KeyPair;
+    use criticaltrust::manifests::ReleaseArtifactFormat;
     use criticaltrust::signatures::PublicKeysRepository;
     use md5::Md5;
     use reqwest::header::IF_NONE_MATCH;
@@ -539,6 +540,67 @@ mod tests {
                 .get(&expected_missing.public().calculate_id())
                 .is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn test_package_errors_on_unexpected_checksum() {
+        let mut test_env = TestEnvironment::with().download_server().prepare().await;
+
+        let product = "ferrocene";
+        let release = "stable-26.08.0";
+        let package = "rustc";
+
+        let mock_download_server = test_env.mock_download_server();
+        let temp_dir = tempdir().unwrap();
+        let temp_dir_path = temp_dir.path();
+        let input_path = temp_dir_path.join("input");
+        fs::create_dir_all(&input_path).unwrap();
+        fs::write(input_path.join("test"), "").unwrap();
+        let output_path = temp_dir_path.join("output");
+        fs::create_dir_all(&output_path).unwrap();
+        mock_download_server
+            .create_package(package, product, &input_path, &output_path)
+            .await
+            .unwrap();
+        mock_download_server
+            .create_release(product, release, vec![package], &output_path)
+            .await
+            .unwrap();
+
+        let expected_checksum = Sha256::digest([]).to_vec();
+        let artifact = ReleaseArtifact {
+            format: ReleaseArtifactFormat::TarXz,
+            size: 0,
+            sha256: expected_checksum.clone(),
+        };
+        let result = test_env
+            .download_server()
+            .package(PackageToDownload {
+                product,
+                release,
+                package,
+                artifact: &artifact,
+            })
+            .await;
+
+        match result {
+            Err(Error::DownloadServerError {
+                url: _,
+                kind: DownloadServerError::ChecksumMismatch { expected, .. },
+            }) => {
+                assert_eq!(expected, expected_checksum);
+            }
+            e => panic!("unexpected result: {e:#?}"),
+        }
+
+        assert_eq!(
+            {
+                let history = test_env.history().await;
+                let (_, last_res) = history.last().unwrap();
+                last_res.status()
+            },
+            StatusCode::OK,
+        );
     }
 
     async fn assert_auth_failed(test_env: &TestEnvironment) {

@@ -63,6 +63,10 @@ impl TestEnvironment {
             .expect("download server not prepared")
     }
 
+    pub(crate) fn mock_download_server(&mut self) -> &mut MockServer {
+        self.mock_server.as_mut().expect("mock server not preparad")
+    }
+
     pub(crate) async fn requests_served_by_mock_download_server(&self) -> usize {
         self.mock_server
             .as_ref()
@@ -150,7 +154,7 @@ impl TestEnvironmentBuilder {
 
         let mock_server = if self.download_server {
             let keys = keys.as_ref().unwrap();
-            let server = start_mock_server(keys.signed_public_keys().await, &keys.revocation).await;
+            let server = start_mock_server(keys.signed_keys().await, &keys.revocation).await;
             config.whitelabel.download_server_url = server.url();
             Some(server)
         } else {
@@ -221,18 +225,18 @@ impl TestKeys {
         }
     }
 
-    async fn signed_public_keys(&self) -> Vec<SignedPayload<PublicKey>> {
+    async fn signed_keys(&self) -> Vec<(EphemeralKeyPair, SignedPayload<PublicKey>)> {
         let mut result = Vec::new();
 
         async fn sign(
             key: &EphemeralKeyPair,
             keys: &[&EphemeralKeyPair],
-        ) -> SignedPayload<PublicKey> {
+        ) -> (EphemeralKeyPair, SignedPayload<PublicKey>) {
             let mut payload = SignedPayload::new(key.public()).unwrap();
             for key in keys {
                 payload.add_signature(*key).await.unwrap();
             }
-            payload
+            (key.clone(), payload)
         }
 
         result.push(sign(&self.root, &[&self.trust_root]).await);
@@ -249,7 +253,7 @@ impl TestKeys {
 }
 
 async fn start_mock_server(
-    keys: Vec<SignedPayload<PublicKey>>,
+    keys: Vec<(EphemeralKeyPair, SignedPayload<PublicKey>)>,
     revocation_key: &EphemeralKeyPair,
 ) -> MockServer {
     use mock_download_server::AuthenticationToken;
@@ -264,8 +268,16 @@ async fn start_mock_server(
         },
     );
 
-    for key in keys {
-        builder = builder.add_key(key);
+    for (keypair, key) in keys {
+        let role = match keypair.public().role {
+            KeyRole::Releases => "releases",
+            KeyRole::Packages => "packages",
+            KeyRole::Redirects => "redirects",
+            KeyRole::Revocation => "revocation",
+            KeyRole::Root => "root",
+            _ => continue,
+        };
+        builder = builder.add_keypair(keypair, role).add_key(key);
     }
 
     builder = builder.add_revocation_info(revocation_key).await;

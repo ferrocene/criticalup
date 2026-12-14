@@ -9,7 +9,9 @@ use hyper::StatusCode;
 use mock_download_server::MockServer;
 use serde_json::json;
 use std::io::Write;
+use std::process::Output;
 use tempfile::tempdir;
+use walkdir::WalkDir;
 
 #[tokio::test]
 async fn help_message() {
@@ -130,9 +132,9 @@ async fn run_install_successfully() {
     let manifest_path = work_dir.join("criticalup.toml");
     tokio::fs::write(&manifest_path, manifest).await.unwrap();
 
-    run_install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await;
+    assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), false, true).await;
 
-    run_install_cmd(&test_env, manifest_path.to_str().unwrap(), true, true).await;
+    assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), true, true).await;
     assert_eq!(
         {
             let history = test_env.server().history().await;
@@ -198,7 +200,7 @@ async fn run_install_with_generic_file_server_successfully() {
     let manifest_path = work_dir.join("criticalup.toml");
     tokio::fs::write(&manifest_path, manifest).await.unwrap();
 
-    run_install_cmd(&test_env, manifest_path.to_str().unwrap(), false, false).await;
+    assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), false, false).await;
 
     assert_url_called_n_times_and_returns_status_code(
         &mut test_env,
@@ -246,6 +248,93 @@ async fn run_install_with_generic_file_server_successfully() {
     .await;
 }
 
+#[tokio::test]
+async fn does_not_unpack_file_with_unexpected_checksum() {
+    let mut test_env = TestEnvironment::prepare().await;
+
+    let package_ref = "rustc";
+    let product_ref = "ferrocene";
+    let release_ref = "25.02.0";
+    let marker_file_name = "marker-file";
+
+    let work_dir_binding = tempdir().unwrap();
+    let work_dir = work_dir_binding.path();
+    let output_dir = work_dir.join("output");
+    tokio::fs::create_dir_all(&output_dir).await.unwrap();
+    let input_dir = work_dir.join("input");
+    tokio::fs::create_dir_all(&input_dir).await.unwrap();
+    let marker_file_path = input_dir.join(marker_file_name);
+
+    let server: &mut MockServer = test_env.server();
+
+    // We first create a somewhat "normal" release...
+    tokio::fs::write(&marker_file_path, "initial content")
+        .await
+        .unwrap();
+    server
+        .create_package(package_ref, product_ref, &input_dir, &output_dir)
+        .await
+        .unwrap();
+    server
+        .create_release(product_ref, release_ref, vec![package_ref], &output_dir)
+        .await
+        .unwrap();
+    // ... but then replace the package archive with one whose checksum doesn't match the checksum in the release manifest.
+    let archive_path = output_dir.join(format!("{package_ref}.tar.xz"));
+    tokio::fs::remove_file(&archive_path).await.unwrap();
+    tokio::fs::write(&marker_file_path, "later content")
+        .await
+        .unwrap();
+    server
+        .create_package(package_ref, product_ref, &input_dir, &output_dir)
+        .await
+        .unwrap();
+    let manipulated_package_archive = tokio::fs::read(archive_path).await.unwrap();
+    server
+        .edit_data(|mut d| {
+            *d.release_packages
+                .get_mut(&(
+                    product_ref.to_owned(),
+                    release_ref.to_owned(),
+                    package_ref.to_owned(),
+                ))
+                .unwrap() = manipulated_package_archive;
+        })
+        .await;
+
+    let manifest = toml::toml! {
+        manifest-version = 1
+
+        [products.ferrocene]
+        release = release_ref
+        packages = [
+            package_ref,
+        ]
+    }
+    .to_string();
+    let manifest_path = work_dir.join("criticalup.toml");
+    tokio::fs::write(&manifest_path, manifest).await.unwrap();
+
+    let output = run_install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected checksum"));
+
+    for entry in WalkDir::new(test_env.root()) {
+        assert_ne!(
+            entry.unwrap().path().file_name().unwrap().to_str().unwrap(),
+            marker_file_name
+        )
+    }
+
+    assert_url_called_n_times_and_returns_status_code(
+        &mut test_env,
+        1,
+        "/v1/releases/ferrocene/25.02.0/download/rustc/tar.xz",
+        StatusCode::OK,
+    )
+    .await;
+}
+
 async fn assert_url_called_n_times_and_returns_status_code(
     test_env: &mut TestEnvironment,
     n: u8,
@@ -278,7 +367,7 @@ async fn run_install_cmd(
     manifest_path: &str,
     reinstall: bool,
     auth: bool,
-) {
+) -> Output {
     if auth {
         auth_set_with_valid_token(test_env).await; // we need auth set before install command
     }
@@ -290,8 +379,16 @@ async fn run_install_cmd(
         command.arg("--reinstall");
     }
 
-    let output = command.output().await.unwrap();
+    command.output().await.unwrap()
+}
 
+async fn assert_install_cmd_success(
+    test_env: &TestEnvironment,
+    manifest_path: &str,
+    reinstall: bool,
+    auth: bool,
+) {
+    let output = run_install_cmd(test_env, manifest_path, reinstall, auth).await;
     assert!(
         output.status.success(),
         "{}",
