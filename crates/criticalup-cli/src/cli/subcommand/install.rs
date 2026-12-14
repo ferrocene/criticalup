@@ -247,9 +247,9 @@ async fn install_one_package(
 
 pub(crate) fn get_packages_to_download<'a>(
     manifest_product: &'a ProjectManifestProduct,
-    remote_release: &'a Release,
+    verified_release_manifest: &'a Release,
 ) -> Result<Vec<PackageToDownload<'a>>, Error> {
-    let artifacts_by_package = remote_release
+    let artifacts_by_package = verified_release_manifest
         .packages
         .iter()
         .filter_map(|package| {
@@ -260,8 +260,8 @@ pub(crate) fn get_packages_to_download<'a>(
                 .map(|artifact| (package.package.as_str(), artifact))
         })
         .collect::<HashMap<&str, &ReleaseArtifact>>();
-    let product = remote_release.product.as_str();
-    let release = remote_release.release.as_str();
+    let product = manifest_product.name();
+    let release = manifest_product.release();
     let mut packages_to_download = Vec::<PackageToDownload>::new();
     for package in manifest_product.packages() {
         let package = package.as_str();
