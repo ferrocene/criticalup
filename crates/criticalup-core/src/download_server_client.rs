@@ -590,7 +590,7 @@ mod tests {
             }) => {
                 assert_eq!(expected, expected_checksum);
             }
-            e => panic!("unexpected result: {e:#?}"),
+            _ => panic!("unexpected result: {result:#?}"),
         }
 
         assert_eq!(
