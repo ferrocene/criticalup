@@ -10,7 +10,7 @@ use crate::envvars;
 use crate::errors::{DownloadServerError, Error};
 use crate::state::{AuthenticationToken, State};
 use criticaltrust::keys::PublicKey;
-use criticaltrust::manifests::{ReleaseArtifactFormat, ReleaseManifest};
+use criticaltrust::manifests::{ReleaseArtifact, ReleaseManifest};
 use criticaltrust::signatures::Keychain;
 use md5::Md5;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
@@ -20,6 +20,7 @@ use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::RetryTransientMiddleware;
 use serde::Deserialize;
 use sha2::Digest;
+use sha2::Sha256;
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,13 @@ pub struct DownloadServerClient {
     state: State,
     trust_root: PublicKey,
     pub(crate) connectivity: Connectivity,
+}
+
+pub struct PackageToDownload<'a> {
+    pub product: &'a str,
+    pub release: &'a str,
+    pub package: &'a str,
+    pub artifact: &'a ReleaseArtifact,
 }
 
 impl DownloadServerClient {
@@ -154,22 +162,36 @@ impl DownloadServerClient {
         %product,
         %release,
         %package,
-        %format
+        %artifact.format,
     ))]
     pub async fn package(
         &self,
-        product: &str,
-        release: &str,
-        package: &str,
-        format: ReleaseArtifactFormat,
+        PackageToDownload {
+            product,
+            release,
+            package,
+            artifact,
+        }: PackageToDownload<'_>,
     ) -> Result<Vec<u8>, Error> {
-        let artifact_format = format.to_string();
+        let format = artifact.format;
         let url = self.url(&format!(
-            "/v1/releases/{product}/{release}/download/{package}/{artifact_format}"
+            "/v1/releases/{product}/{release}/download/{package}/{format}"
         ));
         let cache_key = package_cache_path(&self.cache_dir, product, release, package, format);
         tracing::info!("Downloading component '{package}' for '{product}' ({release})",);
-        let data = self.cacheable(url, cache_key).await?;
+        let data = self.cacheable(url.clone(), cache_key).await?;
+
+        let expected_checksum = &artifact.sha256;
+        let actual_checksum: Vec<u8> = Sha256::digest(&data).into();
+        if actual_checksum != *expected_checksum {
+            return Err(Error::DownloadServerError {
+                url,
+                kind: DownloadServerError::ChecksumMismatch {
+                    expected: expected_checksum.clone(),
+                    actual: actual_checksum,
+                },
+            });
+        }
 
         Ok(data)
     }

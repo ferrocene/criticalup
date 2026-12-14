@@ -140,6 +140,12 @@ pub enum DownloadServerError {
     UnexpectedResponseStatus(StatusCode),
     #[error("The contents in the response from the download server were not expected.")]
     UnexpectedResponseData(#[source] serde_json::Error),
+    #[error(
+        "Content has an unexpected checksum (expected {}, got {}).",
+        .expected.iter().map(|byte| format!("{byte:x}")).collect::<String>(),
+        .actual.iter().map(|byte| format!("{byte:x}")).collect::<String>(),
+    )]
+    ChecksumMismatch { expected: Vec<u8>, actual: Vec<u8> },
     #[error("Failed to send the network request.")]
     Network(
         #[source]

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The Ferrocene Developers
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::env::current_dir;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,8 @@ use crate::errors::Error::{IntegrityErrorsWhileInstallation, PackageDependencies
 use crate::Context;
 use clap::Parser;
 use criticaltrust::integrity::IntegrityVerifier;
-use criticaltrust::manifests::{Release, ReleaseArtifactFormat};
-use criticalup_core::download_server_client::DownloadServerClient;
+use criticaltrust::manifests::{Release, ReleaseArtifact, ReleaseArtifactFormat};
+use criticalup_core::download_server_client::{DownloadServerClient, PackageToDownload};
 use criticalup_core::project_manifest::{ProjectManifest, ProjectManifestProduct};
 use criticalup_core::state::State;
 use tokio::sync::mpsc;
@@ -143,7 +144,7 @@ async fn install_product_afresh(
     // only lives in it and not in product's packages which is only a name/String.
     check_for_package_dependencies(&verified_release_manifest)?;
 
-    let release_name = verified_release_manifest.release.as_str();
+    let packages_to_download = get_packages_to_download(product, &verified_release_manifest)?;
 
     product
         .create_product_dir(&ctx.config.paths.installation_dir)
@@ -168,17 +169,11 @@ async fn install_product_afresh(
         Ok(())
     }.instrument(Span::current()));
 
-    for package in product.packages() {
-        let package_data = client
-            .package(
-                product_name,
-                release_name,
-                package,
-                DEFAULT_RELEASE_ARTIFACT_FORMAT,
-            )
-            .await?;
+    for package_to_download in packages_to_download {
+        let package_name = package_to_download.package.to_owned();
+        let package_data = client.package(package_to_download).await?;
         install_tx
-            .send((package.to_owned(), package_data))
+            .send((package_name, package_data))
             .await
             .map_err(|_| Error::Send("Failed to send installation begin message".into()))?;
     }
@@ -244,6 +239,43 @@ async fn install_one_package(
     }
 
     Ok(files)
+}
+
+pub(crate) fn get_packages_to_download<'a>(
+    manifest_product: &'a ProjectManifestProduct,
+    remote_release: &'a Release,
+) -> Result<Vec<PackageToDownload<'a>>, Error> {
+    let artifacts_by_package = remote_release
+        .packages
+        .iter()
+        .filter_map(|package| {
+            package
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.format == DEFAULT_RELEASE_ARTIFACT_FORMAT)
+                .map(|artifact| (package.package.as_str(), artifact))
+        })
+        .collect::<HashMap<&str, &ReleaseArtifact>>();
+    let product = remote_release.product.as_str();
+    let release = remote_release.release.as_str();
+    let mut packages_to_download = Vec::<PackageToDownload>::new();
+    for package in manifest_product.packages() {
+        let package = package.as_str();
+        let Some(artifact) = artifacts_by_package.get(package) else {
+            return Err(Error::PackageMissingInManifest {
+                product: product.to_string(),
+                release: release.to_string(),
+                package: package.to_string(),
+            });
+        };
+        packages_to_download.push(PackageToDownload {
+            product,
+            release,
+            package,
+            artifact,
+        });
+    }
+    Ok(packages_to_download)
 }
 
 #[cfg(test)]
