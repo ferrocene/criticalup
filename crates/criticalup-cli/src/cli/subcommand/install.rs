@@ -227,12 +227,16 @@ async fn install_one_package(
     let entries = archive.entries()?;
     for each in entries {
         let mut entry = each?;
+        let entry_path = entry.path()?.into_owned();
 
-        let p = entry.path()?.into_owned();
+        let extracted = entry.unpack_in(abs_installation_dir_path)?;
+        if !extracted {
+            return Err(Error::FailedToExtract {
+                path_in_archive: entry_path,
+            });
+        }
 
-        let entry_path_on_disk = abs_installation_dir_path.join(p);
-        entry.unpack(&entry_path_on_disk)?;
-
+        let entry_path_on_disk = abs_installation_dir_path.join(entry_path);
         if entry_path_on_disk.is_file() {
             files.push((entry_path_on_disk, entry.header().mode().unwrap()));
         }
@@ -282,6 +286,8 @@ pub(crate) fn get_packages_to_download<'a>(
 mod tests {
     use super::*;
 
+    use tempfile::tempdir;
+
     #[test]
     fn dependencies_check() {
         use criticaltrust::manifests::ReleasePackage;
@@ -317,5 +323,22 @@ mod tests {
             check_for_package_dependencies(&bad),
             Err(PackageDependenciesNotSupported(..))
         ));
+    }
+
+    #[tokio::test]
+    async fn tar_path_traversal_protection() {
+        let archive_path = std::env::current_dir()
+            .unwrap()
+            .join("tests/resources/path-traversing.tar.xz");
+        let archive_content = tokio::fs::read(archive_path).await.unwrap();
+        let destination = tempdir().unwrap();
+        let destination_path = destination.path();
+        let result = install_one_package(destination_path, archive_content).await;
+        match result {
+            Err(Error::FailedToExtract { path_in_archive }) => {
+                assert_eq!(path_in_archive, PathBuf::from("../file-in-parent-dir"))
+            }
+            _ => panic!("unexpected result: {result:#?}"),
+        }
     }
 }
