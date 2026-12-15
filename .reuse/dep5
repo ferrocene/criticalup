@@ -2,5 +2,6 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 
 Files: *.snap
        Cargo.lock
+       crates/criticalup-cli/tests/resources/path-traversing.tar.xz
 Copyright: The Ferrocene Developers
 License: MIT OR Apache-2.0
