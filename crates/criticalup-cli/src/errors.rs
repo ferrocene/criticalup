@@ -41,6 +41,20 @@ pub enum Error {
     #[error("Invalid authentication token provided.")]
     InvalidAuthenticationToken,
 
+    #[error(
+        "Release manifest for '{product}' ('{release}') does not contain an \
+        artifact for '{package}' that is compatible with this version of \
+        criticalup"
+    )]
+    PackageMissingInManifest {
+        product: String,
+        release: String,
+        package: String,
+    },
+
+    #[error("Failed to extract `{}` from the package archive", .path_in_archive.display())]
+    FailedToExtract { path_in_archive: PathBuf },
+
     #[error("Some files did not pass the integrity checks after the download.\n \
         Please clean your installation directory and re-install the project again.\n \
         The following errors were found:\n\n{}",

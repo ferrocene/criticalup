@@ -10,7 +10,7 @@ use crate::envvars;
 use crate::errors::{DownloadServerError, Error};
 use crate::state::{AuthenticationToken, State};
 use criticaltrust::keys::PublicKey;
-use criticaltrust::manifests::{ReleaseArtifactFormat, ReleaseManifest};
+use criticaltrust::manifests::{ReleaseArtifact, ReleaseManifest};
 use criticaltrust::signatures::Keychain;
 use md5::Md5;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
@@ -20,6 +20,7 @@ use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::RetryTransientMiddleware;
 use serde::Deserialize;
 use sha2::Digest;
+use sha2::Sha256;
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,13 @@ pub struct DownloadServerClient {
     state: State,
     trust_root: PublicKey,
     pub(crate) connectivity: Connectivity,
+}
+
+pub struct PackageToDownload<'a> {
+    pub product: &'a str,
+    pub release: &'a str,
+    pub package: &'a str,
+    pub artifact: &'a ReleaseArtifact,
 }
 
 impl DownloadServerClient {
@@ -154,22 +162,36 @@ impl DownloadServerClient {
         %product,
         %release,
         %package,
-        %format
+        %artifact.format,
     ))]
     pub async fn package(
         &self,
-        product: &str,
-        release: &str,
-        package: &str,
-        format: ReleaseArtifactFormat,
+        PackageToDownload {
+            product,
+            release,
+            package,
+            artifact,
+        }: PackageToDownload<'_>,
     ) -> Result<Vec<u8>, Error> {
-        let artifact_format = format.to_string();
+        let format = artifact.format;
         let url = self.url(&format!(
-            "/v1/releases/{product}/{release}/download/{package}/{artifact_format}"
+            "/v1/releases/{product}/{release}/download/{package}/{format}"
         ));
         let cache_key = package_cache_path(&self.cache_dir, product, release, package, format);
         tracing::info!("Downloading component '{package}' for '{product}' ({release})",);
-        let data = self.cacheable(url, cache_key).await?;
+        let data = self.cacheable(url.clone(), cache_key).await?;
+
+        let expected_checksum = &artifact.sha256;
+        let actual_checksum = Sha256::digest(&data).to_vec();
+        if actual_checksum != *expected_checksum {
+            return Err(Error::DownloadServerError {
+                url,
+                kind: DownloadServerError::ChecksumMismatch {
+                    expected: expected_checksum.clone(),
+                    actual: actual_checksum,
+                },
+            });
+        }
 
         Ok(data)
     }
@@ -350,6 +372,7 @@ mod tests {
         SAMPLE_AUTH_TOKEN_NAME,
     };
     use criticaltrust::keys::KeyPair;
+    use criticaltrust::manifests::ReleaseArtifactFormat;
     use criticaltrust::signatures::PublicKeysRepository;
     use md5::Md5;
     use reqwest::header::IF_NONE_MATCH;
@@ -517,6 +540,67 @@ mod tests {
                 .get(&expected_missing.public().calculate_id())
                 .is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn test_package_errors_on_unexpected_checksum() {
+        let mut test_env = TestEnvironment::with().download_server().prepare().await;
+
+        let product = "ferrocene";
+        let release = "stable-26.08.0";
+        let package = "rustc";
+
+        let mock_download_server = test_env.mock_download_server();
+        let temp_dir = tempdir().unwrap();
+        let temp_dir_path = temp_dir.path();
+        let input_path = temp_dir_path.join("input");
+        fs::create_dir_all(&input_path).unwrap();
+        fs::write(input_path.join("test"), "").unwrap();
+        let output_path = temp_dir_path.join("output");
+        fs::create_dir_all(&output_path).unwrap();
+        mock_download_server
+            .create_package(package, product, &input_path, &output_path)
+            .await
+            .unwrap();
+        mock_download_server
+            .create_release(product, release, vec![package], &output_path)
+            .await
+            .unwrap();
+
+        let expected_checksum = Sha256::digest([]).to_vec();
+        let artifact = ReleaseArtifact {
+            format: ReleaseArtifactFormat::TarXz,
+            size: 0,
+            sha256: expected_checksum.clone(),
+        };
+        let result = test_env
+            .download_server()
+            .package(PackageToDownload {
+                product,
+                release,
+                package,
+                artifact: &artifact,
+            })
+            .await;
+
+        match result {
+            Err(Error::DownloadServerError {
+                url: _,
+                kind: DownloadServerError::ChecksumMismatch { expected, .. },
+            }) => {
+                assert_eq!(expected, expected_checksum);
+            }
+            _ => panic!("unexpected result: {result:#?}"),
+        }
+
+        assert_eq!(
+            {
+                let history = test_env.history().await;
+                let (_, last_res) = history.last().unwrap();
+                last_res.status()
+            },
+            StatusCode::OK,
+        );
     }
 
     async fn assert_auth_failed(test_env: &TestEnvironment) {
