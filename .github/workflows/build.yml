@@ -55,6 +55,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # TODO: remove this step after https://github.com/actions/runner-images/issues/15504 is fixed
+      - name: Install unzip
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
       - name: Uses Ferrocene from shareable actions
         uses: ferrous-systems/shared-github-actions/use-ferrocene@0ba9001deaafb04888b9646b481064ae54fb47b4
         with:
