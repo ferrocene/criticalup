@@ -133,7 +133,7 @@ impl DownloadServerClient {
         let url = self.url("/v1/keys");
         let cache_key = keys_cache_path(&self.cache_dir);
 
-        let data: Vec<u8> = self.cacheable(url, cache_key).await?;
+        let data: Vec<u8> = self.cacheable(url, cache_key, None).await?;
         let keys_manifest = serde_json::from_slice(&data).map_err(Error::JsonSerialization)?;
 
         let mut keychain = Keychain::new(&self.trust_root).map_err(Error::KeychainInitFailed)?;
@@ -153,7 +153,7 @@ impl DownloadServerClient {
         let url = self.url(&format!("/v1/releases/{product}/{release}"));
         let cache_key = product_release_manifest_cache_path(&self.cache_dir, product, release);
 
-        let data = self.cacheable(url, cache_key).await?;
+        let data = self.cacheable(url, cache_key, None).await?;
 
         serde_json::from_slice(&data).map_err(Error::JsonSerialization)
     }
@@ -179,19 +179,9 @@ impl DownloadServerClient {
         ));
         let cache_key = package_cache_path(&self.cache_dir, product, release, package, format);
         tracing::info!("Downloading component '{package}' for '{product}' ({release})",);
-        let data = self.cacheable(url.clone(), cache_key).await?;
-
-        let expected_checksum = &artifact.sha256;
-        let actual_checksum = Sha256::digest(&data).to_vec();
-        if actual_checksum != *expected_checksum {
-            return Err(Error::DownloadServerError {
-                url,
-                kind: DownloadServerError::ChecksumMismatch {
-                    expected: expected_checksum.clone(),
-                    actual: actual_checksum,
-                },
-            });
-        }
+        let data = self
+            .cacheable(url.clone(), cache_key, Some(&artifact.sha256))
+            .await?;
 
         Ok(data)
     }
@@ -203,12 +193,13 @@ impl DownloadServerClient {
         &self,
         url: String,
         cache_key: PathBuf,
+        expected_sha256: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
         let cache_hit = cache_key.exists();
 
         let data = if self.connectivity == Connectivity::Offline {
             if cache_hit {
-                fs::read(&cache_key).map_err(|e| Error::Read(cache_key, e))?
+                fs::read(&cache_key).map_err(|e| Error::Read(cache_key.clone(), e))?
             } else {
                 return Err(Error::OfflineMode);
             }
@@ -227,21 +218,13 @@ impl DownloadServerClient {
             match resp.status() {
                 StatusCode::OK => {
                     tracing::trace!(status = %resp.status(), "Downloading");
-                    let data = resp.bytes().await?;
-                    if let Some(parent) = cache_key.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| Error::Create(parent.to_path_buf(), e))?;
-                    }
-                    tokio_fs::write(&cache_key, &data)
-                        .await
-                        .map_err(|e| Error::Write(cache_key, e))?;
-                    data.to_vec()
+                    resp.bytes().await?.to_vec()
                 }
                 StatusCode::NOT_MODIFIED => {
                     tracing::trace!(status = %resp.status(), "Cache is fresh & valid");
                     tokio_fs::read(&cache_key)
                         .await
-                        .map_err(|e| Error::Read(cache_key, e))?
+                        .map_err(|e| Error::Read(cache_key.clone(), e))?
                 }
                 _ => {
                     tracing::trace!(status = %resp.status(), "Unexpected status");
@@ -249,6 +232,28 @@ impl DownloadServerClient {
                 }
             }
         };
+
+        if let Some(expected_sha256) = expected_sha256 {
+            let actual_sha256 = Sha256::digest(&data).to_vec();
+            if actual_sha256 != *expected_sha256 {
+                return Err(Error::DownloadServerError {
+                    url: url.clone(),
+                    kind: DownloadServerError::ChecksumMismatch {
+                        expected: expected_sha256.into(),
+                        actual: actual_sha256,
+                    },
+                });
+            }
+        }
+
+        if !cache_hit {
+            if let Some(parent) = cache_key.parent() {
+                fs::create_dir_all(parent).map_err(|e| Error::Create(parent.to_path_buf(), e))?;
+            }
+            tokio_fs::write(&cache_key, &data)
+                .await
+                .map_err(|e| Error::Write(cache_key, e))?;
+        }
 
         Ok(data)
     }

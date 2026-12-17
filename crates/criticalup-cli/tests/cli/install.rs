@@ -249,7 +249,7 @@ async fn run_install_with_generic_file_server_successfully() {
 }
 
 #[tokio::test]
-async fn does_not_unpack_file_with_unexpected_checksum() {
+async fn does_not_process_file_with_unexpected_checksum() {
     let mut test_env = TestEnvironment::prepare().await;
 
     let package_ref = "rustc";
@@ -319,11 +319,21 @@ async fn does_not_unpack_file_with_unexpected_checksum() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected checksum"));
 
+    // The archive should not be unpacked.
     for entry in WalkDir::new(test_env.root()) {
         assert_ne!(
             entry.unwrap().path().file_name().unwrap().to_str().unwrap(),
             marker_file_name
         )
+    }
+    // The archive should not be cached.
+    for entry in WalkDir::new(test_env.cache()) {
+        let unwrapped_entry = entry.unwrap();
+        let entry_path = unwrapped_entry.path();
+        if entry_path.is_file() {
+            let file_name = entry_path.file_name().unwrap();
+            assert!(file_name == "keys.json" || file_name == "manifest.json");
+        }
     }
 
     assert_url_called_n_times_and_returns_status_code(

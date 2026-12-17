@@ -59,6 +59,7 @@ pub(crate) fn mock_release_manifests() -> Vec<(&'static str, &'static str, Relea
 
 pub(crate) struct TestEnvironment {
     root: TempDir,
+    cache: TempDir,
     trust_root: PublicKey,
     server: MockServer,
     customer_portal_url: String,
@@ -83,6 +84,7 @@ impl TestEnvironment {
         .unwrap();
 
         let root = TempDir::new_in(std::env::current_dir().unwrap()).unwrap();
+        let cache = TempDir::new_in(std::env::current_dir().unwrap()).unwrap();
 
         let server_builder = match server {
             Server::FileServer => mock_download_server::Builder::new(file_server_routes),
@@ -91,6 +93,7 @@ impl TestEnvironment {
 
         TestEnvironment {
             root,
+            cache,
             trust_root: root_keypair.public().clone(),
             server: setup_mock_server(server_builder, root_keypair).await,
             customer_portal_url: "https://customers-test.ferrocene.dev".into(),
@@ -101,9 +104,14 @@ impl TestEnvironment {
         self.root.path()
     }
 
+    pub(crate) fn cache(&self) -> &Path {
+        self.cache.path()
+    }
+
     pub(crate) fn cmd(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_criticalup-test"));
         command.env("CRITICALUP_ROOT", self.root.path());
+        command.env("CRITICALUP_CACHE_DIR", self.cache.path());
         command.env("CRITICALUP_TEST_DOWNLOAD_SERVER_URL", self.server.url());
         command.env(
             "CRITICALUP_TEST_CUSTOMER_PORTAL_URL",
