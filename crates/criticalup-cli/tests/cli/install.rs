@@ -249,7 +249,7 @@ async fn run_install_with_generic_file_server_successfully() {
 }
 
 #[tokio::test]
-async fn does_not_process_file_with_unexpected_checksum() {
+async fn neither_unpacks_nor_persists_file_with_unexpected_checksum() {
     let mut test_env = TestEnvironment::prepare().await;
 
     let package_ref = "rustc";
