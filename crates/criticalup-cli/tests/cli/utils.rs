@@ -304,6 +304,24 @@ macro_rules! assert_output {
 
         settings.add_filter(r"INFO Created project manifest at .+criticalup\.toml", "INFO Created project manifest at /path/to/created/criticalup.toml");
 
+        settings.add_filter(
+            r"from download server .*",
+            "from download server",
+        );
+
+        settings.add_filter(
+            r"http:\/\/127\.0\.0\.1:[0-9]+\/v1\/releases\/ferrocene",
+            r"http://DOWNLOAD_SERVER/releases/ferrocene",
+        );
+
+        // The mock release generation is non-deterministic due to the randomly generated signing
+        // keys, so we assert that we have two SHA256 digests and replace them with deterministic
+        // placeholders.
+        settings.add_filter(
+            r"caused by: Content has an unexpected checksum \(expected [a-f0-9]{64}, got [a-f0-9]{64}\).",
+            r"caused by: Content has an unexpected checksum (expected EXPECTED_CHECKSUM, got ACTUAL_CHECKSUM).",
+        );
+
         settings.bind(|| {
             insta::assert_snapshot!(repr);
         });

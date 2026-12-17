@@ -9,8 +9,8 @@ use hyper::StatusCode;
 use mock_download_server::MockServer;
 use serde_json::json;
 use std::io::Write;
-use std::process::Output;
 use tempfile::tempdir;
+use tokio::process::Command;
 use walkdir::WalkDir;
 
 #[tokio::test]
@@ -315,9 +315,7 @@ async fn does_not_process_file_with_unexpected_checksum() {
     let manifest_path = work_dir.join("criticalup.toml");
     tokio::fs::write(&manifest_path, manifest).await.unwrap();
 
-    let output = run_install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected checksum"));
+    assert_output!(install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await);
 
     // The archive should not be unpacked.
     for entry in WalkDir::new(test_env.root()) {
@@ -372,12 +370,12 @@ async fn assert_url_called_n_times_and_returns_status_code(
     );
 }
 
-async fn run_install_cmd(
+async fn install_cmd(
     test_env: &TestEnvironment,
     manifest_path: &str,
     reinstall: bool,
     auth: bool,
-) -> Output {
+) -> Command {
     if auth {
         auth_set_with_valid_token(test_env).await; // we need auth set before install command
     }
@@ -389,7 +387,7 @@ async fn run_install_cmd(
         command.arg("--reinstall");
     }
 
-    command.output().await.unwrap()
+    command
 }
 
 async fn assert_install_cmd_success(
@@ -398,7 +396,11 @@ async fn assert_install_cmd_success(
     reinstall: bool,
     auth: bool,
 ) {
-    let output = run_install_cmd(test_env, manifest_path, reinstall, auth).await;
+    let output = install_cmd(test_env, manifest_path, reinstall, auth)
+        .await
+        .output()
+        .await
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",
