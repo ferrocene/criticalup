@@ -135,21 +135,29 @@ async fn run_install_successfully() {
     assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), false, true).await;
 
     assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), true, true).await;
-    assert_eq!(
-        {
-            let history = test_env.server().history().await;
-            let downloads = history
-                .iter()
-                .filter(|(req, _)| {
-                    req.uri() == "/v1/releases/ferrocene/25.02.0/download/rustc/tar.xz"
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(downloads.len(), 2);
-            let (_, res) = downloads.last().unwrap();
-            res.status()
-        },
+
+    // The archive is downloaded in the first run.
+    // In the second run, we don't need any network request for the archive at all because we can
+    // know that we have the correct archive by comparing the checksum to the one in the release
+    // manifest.
+    assert_url_called_n_times_and_returns_status_code(
+        &mut test_env,
+        1,
+        "/v1/releases/ferrocene/25.02.0/download/rustc/tar.xz",
+        StatusCode::OK,
+    )
+    .await;
+    // On the other hand, the release manifest endpoint needs to be queried in both runs because
+    // there is no "higher source of truth" for the checksum of the release manifest.
+    // The correct file is cached during the second run, so the last status should be "Not
+    // Modified".
+    assert_url_called_n_times_and_returns_status_code(
+        &mut test_env,
+        2,
+        "/v1/releases/ferrocene/25.02.0",
         StatusCode::NOT_MODIFIED,
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
