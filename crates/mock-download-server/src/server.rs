@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::Data;
-use anyhow::Result;
+use anyhow::{Error, Result};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{Response, StatusCode};
@@ -110,7 +110,7 @@ impl MockServer {
         product_name: &str,
         input_dir: &Path,
         output_dir: &Path,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Error> {
         let mut package = Package {
             product: product_name.to_string(),
             package: package_name.to_string(),
@@ -174,7 +174,7 @@ impl MockServer {
         release_name: &str,
         packages: Vec<&str>,
         output_dir: &Path,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Error> {
         let release_manifest = output_dir.join("criticalup-release-manifest.json");
         let mut packages_update: Vec<ReleasePackage> = vec![];
 
