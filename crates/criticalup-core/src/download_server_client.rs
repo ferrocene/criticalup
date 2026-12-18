@@ -587,7 +587,7 @@ mod tests {
         let mut test_env = TestEnvironment::with().download_server().prepare().await;
 
         let product = "ferrocene";
-        let release = "stable-26.08.0";
+        let release = "stable-26.11.0";
         let package = "rustc";
 
         let mock_download_server = test_env.mock_download_server();
