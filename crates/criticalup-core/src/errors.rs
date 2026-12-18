@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: The Ferrocene Developers
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::utils::as_hex_string;
 use criticaltrust::Error as TrustError;
 use reqwest::Error as ReqError;
 use reqwest::StatusCode;
 use std::env::VarError;
 use std::path::PathBuf;
+
 /// We're using a custom error enum instead of `Box<dyn Error>` or one of the crates providing a
 /// `Box<dyn Error>` wrapper because we need to know all the possible errors criticalup could
 /// encounter. Using `Box<dyn Error>` makes it too easy to accidentally bubble up a library error
@@ -142,8 +144,8 @@ pub enum DownloadServerError {
     UnexpectedResponseData(#[source] serde_json::Error),
     #[error(
         "Content has an unexpected checksum (expected {}, got {}).",
-        .expected.iter().map(|byte| format!("{byte:x}")).collect::<String>(),
-        .actual.iter().map(|byte| format!("{byte:x}")).collect::<String>(),
+        as_hex_string(.expected),
+        as_hex_string(.actual),
     )]
     ChecksumMismatch { expected: Vec<u8>, actual: Vec<u8> },
     #[error("Failed to send the network request.")]
