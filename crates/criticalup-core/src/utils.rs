@@ -21,6 +21,13 @@ pub(crate) async fn open_file_for_write(path: &Path) -> Result<BufWriter<File>, 
     ))
 }
 
+pub(crate) fn as_hex_string(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+}
+
 /// A `Hasher` helper type which is a wrapper to a choice of cryptographic hashing algorithm
 /// to generate cryptographic hash of our types. This is needed to make sure we
 /// 1. do not use [`DefaultHasher`], which may change its algorithm, for hash state
@@ -82,5 +89,22 @@ mod tests {
             "fb9eee112b5cee551f7a5088402e53dbbdaec2a1e1cd3f4663a1b81b1b53015f",
             final_hash
         )
+    }
+
+    mod test_as_hex_string {
+        use super::super::as_hex_string;
+
+        #[test]
+        fn uses_hexadecimal_digits() {
+            assert_eq!(
+                as_hex_string(&[0xab, 0xcd, 0xef, 0x0a, 0x1b, 0x2c]).as_str(),
+                "abcdef0a1b2c"
+            )
+        }
+
+        #[test]
+        fn adds_zero_padding() {
+            assert_eq!(as_hex_string(&[1, 10]).as_str(), "010a")
+        }
     }
 }

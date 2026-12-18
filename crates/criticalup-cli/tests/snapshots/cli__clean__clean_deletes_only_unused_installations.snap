@@ -8,6 +8,7 @@ empty stdout
 
 stderr
 ------
+ INFO Cleaning cache directory
  INFO Deleting unused installation installation_id_2
  INFO Deleting unused installation installation_id_3
  INFO No untracked installation directories found

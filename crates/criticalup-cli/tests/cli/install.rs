@@ -9,8 +9,8 @@ use hyper::StatusCode;
 use mock_download_server::MockServer;
 use serde_json::json;
 use std::io::Write;
-use std::process::Output;
 use tempfile::tempdir;
+use tokio::process::Command;
 use walkdir::WalkDir;
 
 #[tokio::test]
@@ -135,21 +135,29 @@ async fn run_install_successfully() {
     assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), false, true).await;
 
     assert_install_cmd_success(&test_env, manifest_path.to_str().unwrap(), true, true).await;
-    assert_eq!(
-        {
-            let history = test_env.server().history().await;
-            let downloads = history
-                .iter()
-                .filter(|(req, _)| {
-                    req.uri() == "/v1/releases/ferrocene/25.02.0/download/rustc/tar.xz"
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(downloads.len(), 2);
-            let (_, res) = downloads.last().unwrap();
-            res.status()
-        },
+
+    // The archive is downloaded in the first run.
+    // In the second run, we don't need any network request for the archive at all because we can
+    // know that we have the correct archive by comparing the checksum to the one in the release
+    // manifest.
+    assert_url_called_n_times_and_returns_status_code(
+        &mut test_env,
+        1,
+        "/v1/releases/ferrocene/25.02.0/download/rustc/tar.xz",
+        StatusCode::OK,
+    )
+    .await;
+    // On the other hand, the release manifest endpoint needs to be queried in both runs because
+    // there is no "higher source of truth" for the checksum of the release manifest.
+    // The correct file is cached during the second run, so the last status should be "Not
+    // Modified".
+    assert_url_called_n_times_and_returns_status_code(
+        &mut test_env,
+        2,
+        "/v1/releases/ferrocene/25.02.0",
         StatusCode::NOT_MODIFIED,
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -249,7 +257,7 @@ async fn run_install_with_generic_file_server_successfully() {
 }
 
 #[tokio::test]
-async fn does_not_unpack_file_with_unexpected_checksum() {
+async fn neither_unpacks_nor_persists_file_with_unexpected_checksum() {
     let mut test_env = TestEnvironment::prepare().await;
 
     let package_ref = "rustc";
@@ -315,15 +323,23 @@ async fn does_not_unpack_file_with_unexpected_checksum() {
     let manifest_path = work_dir.join("criticalup.toml");
     tokio::fs::write(&manifest_path, manifest).await.unwrap();
 
-    let output = run_install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected checksum"));
+    assert_output!(install_cmd(&test_env, manifest_path.to_str().unwrap(), false, true).await);
 
+    // The archive should not be unpacked.
     for entry in WalkDir::new(test_env.root()) {
         assert_ne!(
             entry.unwrap().path().file_name().unwrap().to_str().unwrap(),
             marker_file_name
         )
+    }
+    // The archive should not be cached.
+    for entry in WalkDir::new(test_env.cache()) {
+        let unwrapped_entry = entry.unwrap();
+        let entry_path = unwrapped_entry.path();
+        if entry_path.is_file() {
+            let file_name = entry_path.file_name().unwrap();
+            assert!(file_name == "keys.json" || file_name == "manifest.json");
+        }
     }
 
     assert_url_called_n_times_and_returns_status_code(
@@ -362,12 +378,12 @@ async fn assert_url_called_n_times_and_returns_status_code(
     );
 }
 
-async fn run_install_cmd(
+async fn install_cmd(
     test_env: &TestEnvironment,
     manifest_path: &str,
     reinstall: bool,
     auth: bool,
-) -> Output {
+) -> Command {
     if auth {
         auth_set_with_valid_token(test_env).await; // we need auth set before install command
     }
@@ -379,7 +395,7 @@ async fn run_install_cmd(
         command.arg("--reinstall");
     }
 
-    command.output().await.unwrap()
+    command
 }
 
 async fn assert_install_cmd_success(
@@ -388,7 +404,11 @@ async fn assert_install_cmd_success(
     reinstall: bool,
     auth: bool,
 ) {
-    let output = run_install_cmd(test_env, manifest_path, reinstall, auth).await;
+    let output = install_cmd(test_env, manifest_path, reinstall, auth)
+        .await
+        .output()
+        .await
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",
