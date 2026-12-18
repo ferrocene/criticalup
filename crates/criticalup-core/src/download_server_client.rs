@@ -600,12 +600,10 @@ mod tests {
         fs::create_dir_all(&output_path).unwrap();
         mock_download_server
             .create_package(package, product, &input_path, &output_path)
-            .await
-            .unwrap();
+            .await;
         mock_download_server
             .create_release(product, release, vec![package], &output_path)
-            .await
-            .unwrap();
+            .await;
 
         let expected_checksum = Sha256::digest([]).to_vec();
         let artifact = ReleaseArtifact {
