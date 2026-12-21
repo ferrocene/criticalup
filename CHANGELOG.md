@@ -11,8 +11,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- The checksums of archives are now validated against the checksums in the release manifest before unpacking.
-- Archive unpacking now has some guardrails against directory traversal.
+- Fixed unverified archive extraction issue reported by [kta1kri](https://github.com/kta1kri).
+  * The checksums of archives are now validated against the checksums in the release manifest before unpacking.
+  * Archive unpacking now has some guardrails against directory traversal.
 
 ## Version [1.7.2] - 2026-10-21
 
