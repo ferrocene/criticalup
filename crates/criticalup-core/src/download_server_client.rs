@@ -587,7 +587,7 @@ mod tests {
         let mut test_env = TestEnvironment::with().download_server().prepare().await;
 
         let product = "ferrocene";
-        let release = "stable-26.08.0";
+        let release = "stable-26.11.0";
         let package = "rustc";
 
         let mock_download_server = test_env.mock_download_server();
@@ -600,12 +600,10 @@ mod tests {
         fs::create_dir_all(&output_path).unwrap();
         mock_download_server
             .create_package(package, product, &input_path, &output_path)
-            .await
-            .unwrap();
+            .await;
         mock_download_server
             .create_release(product, release, vec![package], &output_path)
-            .await
-            .unwrap();
+            .await;
 
         let expected_checksum = Sha256::digest([]).to_vec();
         let artifact = ReleaseArtifact {

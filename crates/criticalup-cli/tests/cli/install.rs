@@ -111,12 +111,10 @@ async fn run_install_successfully() {
 
     server
         .create_package(package_ref, product_ref, &input_dir, &output_dir)
-        .await
-        .unwrap();
+        .await;
     server
         .create_release(product_ref, release_ref, vec![package_ref], &output_dir)
-        .await
-        .unwrap();
+        .await;
 
     let manifest = toml::toml! {
         manifest-version = 1
@@ -187,12 +185,10 @@ async fn run_install_with_generic_file_server_successfully() {
 
     server
         .create_package(package_ref, product_ref, &input_dir, &output_dir)
-        .await
-        .unwrap();
+        .await;
     server
         .create_release(product_ref, release_ref, vec![package_ref], &output_dir)
-        .await
-        .unwrap();
+        .await;
 
     let manifest = toml::toml! {
         manifest-version = 1
@@ -281,12 +277,10 @@ async fn neither_unpacks_nor_persists_file_with_unexpected_checksum() {
         .unwrap();
     server
         .create_package(package_ref, product_ref, &input_dir, &output_dir)
-        .await
-        .unwrap();
+        .await;
     server
         .create_release(product_ref, release_ref, vec![package_ref], &output_dir)
-        .await
-        .unwrap();
+        .await;
     // ... but then replace the package archive with one whose checksum doesn't match the checksum in the release manifest.
     let archive_path = output_dir.join(format!("{package_ref}.tar.xz"));
     tokio::fs::remove_file(&archive_path).await.unwrap();
@@ -295,8 +289,7 @@ async fn neither_unpacks_nor_persists_file_with_unexpected_checksum() {
         .unwrap();
     server
         .create_package(package_ref, product_ref, &input_dir, &output_dir)
-        .await
-        .unwrap();
+        .await;
     let manipulated_package_archive = tokio::fs::read(archive_path).await.unwrap();
     server
         .edit_data(|mut d| {
