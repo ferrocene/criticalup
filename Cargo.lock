@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "criticalup"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "criticaltrust",
  "criticalup-cli",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "criticalup-cli"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "clap",
  "criticaltrust",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "criticalup-dev"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "criticaltrust",
  "criticalup-cli",
