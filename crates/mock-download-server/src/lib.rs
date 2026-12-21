@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 mod handlers;
+mod middleware;
 mod server;
 
+use crate::middleware::process_if_none_match;
 pub use crate::server::MockServer;
 use axum::body::Body;
 use axum::extract::Path;
 use axum::http::{Request, Response};
+use axum::middleware::from_fn;
 use axum::response::Redirect;
 use axum::routing::get;
 use axum::Router;
@@ -129,7 +132,8 @@ fn v1_routes() -> Router<Arc<Mutex<Data>>> {
                 get(handle_v1_package),
             )
             .route("/tokens", get(handle_v1_tokens_current))
-            .route("/tokens/current", get(handle_v1_tokens_current)),
+            .route("/tokens/current", get(handle_v1_tokens_current))
+            .layer(from_fn(process_if_none_match)),
     )
 }
 

@@ -9,17 +9,19 @@ use crate::config::Config;
 use crate::envvars;
 use crate::errors::{DownloadServerError, Error};
 use crate::state::{AuthenticationToken, State};
+use crate::utils::as_hex_string;
 use criticaltrust::keys::PublicKey;
-use criticaltrust::manifests::{ReleaseArtifactFormat, ReleaseManifest};
+use criticaltrust::manifests::{ReleaseArtifact, ReleaseManifest};
 use criticaltrust::signatures::Keychain;
 use md5::Md5;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::{IntoUrl, Request, Response, StatusCode};
-use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
+use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, RequestBuilder};
 use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::RetryTransientMiddleware;
 use serde::Deserialize;
 use sha2::Digest;
+use sha2::Sha256;
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,13 @@ pub struct DownloadServerClient {
     state: State,
     trust_root: PublicKey,
     pub(crate) connectivity: Connectivity,
+}
+
+pub struct PackageToDownload<'a> {
+    pub product: &'a str,
+    pub release: &'a str,
+    pub package: &'a str,
+    pub artifact: &'a ReleaseArtifact,
 }
 
 impl DownloadServerClient {
@@ -125,7 +134,7 @@ impl DownloadServerClient {
         let url = self.url("/v1/keys");
         let cache_key = keys_cache_path(&self.cache_dir);
 
-        let data: Vec<u8> = self.cacheable(url, cache_key).await?;
+        let data: Vec<u8> = self.read_or_fetch(url, cache_key).await?;
         let keys_manifest = serde_json::from_slice(&data).map_err(Error::JsonSerialization)?;
 
         let mut keychain = Keychain::new(&self.trust_root).map_err(Error::KeychainInitFailed)?;
@@ -145,7 +154,7 @@ impl DownloadServerClient {
         let url = self.url(&format!("/v1/releases/{product}/{release}"));
         let cache_key = product_release_manifest_cache_path(&self.cache_dir, product, release);
 
-        let data = self.cacheable(url, cache_key).await?;
+        let data = self.read_or_fetch(url, cache_key).await?;
 
         serde_json::from_slice(&data).map_err(Error::JsonSerialization)
     }
@@ -154,22 +163,26 @@ impl DownloadServerClient {
         %product,
         %release,
         %package,
-        %format
+        %artifact.format,
     ))]
     pub async fn package(
         &self,
-        product: &str,
-        release: &str,
-        package: &str,
-        format: ReleaseArtifactFormat,
+        PackageToDownload {
+            product,
+            release,
+            package,
+            artifact,
+        }: PackageToDownload<'_>,
     ) -> Result<Vec<u8>, Error> {
-        let artifact_format = format.to_string();
+        let format = artifact.format;
         let url = self.url(&format!(
-            "/v1/releases/{product}/{release}/download/{package}/{artifact_format}"
+            "/v1/releases/{product}/{release}/download/{package}/{format}"
         ));
         let cache_key = package_cache_path(&self.cache_dir, product, release, package, format);
         tracing::info!("Downloading component '{package}' for '{product}' ({release})",);
-        let data = self.cacheable(url, cache_key).await?;
+        let data = self
+            .read_or_fetch_with_expected_sha256(url.clone(), cache_key, &artifact.sha256)
+            .await?;
 
         Ok(data)
     }
@@ -177,88 +190,151 @@ impl DownloadServerClient {
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base_url)
     }
-    pub(crate) async fn cacheable(
+
+    pub(crate) async fn read_or_fetch(
         &self,
         url: String,
         cache_key: PathBuf,
     ) -> Result<Vec<u8>, Error> {
-        let cache_hit = cache_key.exists();
+        let cache_item = self.get_cache_item(&cache_key).await?;
+        if self.connectivity == Connectivity::Offline {
+            return cache_item.ok_or(Error::OfflineMode);
+        }
 
-        let data = if self.connectivity == Connectivity::Offline {
-            if cache_hit {
-                fs::read(&cache_key).map_err(|e| Error::Read(cache_key, e))?
+        if let Some(cached_data) = cache_item {
+            if let Some(fetched_data) = self.fetch_if_cache_miss(&url, &cached_data).await? {
+                Self::persist_in_cache(&cache_key, &fetched_data).await?;
+                Ok(fetched_data)
             } else {
-                return Err(Error::OfflineMode);
+                Ok(cached_data)
             }
         } else {
-            let req = self.cacheable_request(&url, &cache_key, cache_hit).await?;
-
-            let resp = self
-                .client
-                .execute(req)
-                .await
-                .map_err(|e| Error::DownloadServerError {
-                    url: url.clone(),
-                    kind: DownloadServerError::NetworkWithMiddleware(e),
-                })?;
-
-            match resp.status() {
-                StatusCode::OK => {
-                    tracing::trace!(status = %resp.status(), "Downloading");
-                    let data = resp.bytes().await?;
-                    if let Some(parent) = cache_key.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| Error::Create(parent.to_path_buf(), e))?;
-                    }
-                    tokio_fs::write(&cache_key, &data)
-                        .await
-                        .map_err(|e| Error::Write(cache_key, e))?;
-                    data.to_vec()
-                }
-                StatusCode::NOT_MODIFIED => {
-                    tracing::trace!(status = %resp.status(), "Cache is fresh & valid");
-                    tokio_fs::read(&cache_key)
-                        .await
-                        .map_err(|e| Error::Read(cache_key, e))?
-                }
-                _ => {
-                    tracing::trace!(status = %resp.status(), "Unexpected status");
-                    return Err(unexpected_status(url, resp));
-                }
-            }
-        };
-
-        Ok(data)
+            let data = self.fetch(&url).await?;
+            Self::persist_in_cache(&cache_key, &data).await?;
+            Ok(data)
+        }
     }
-    pub(crate) async fn cacheable_request(
+
+    pub(crate) async fn read_or_fetch_with_expected_sha256(
+        &self,
+        url: String,
+        cache_key: PathBuf,
+        expected_sha256: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let cache_item = self
+            .get_cache_item(&cache_key)
+            .await?
+            .filter(|data| Self::verify_sha256(&url, data, expected_sha256).is_ok());
+        if self.connectivity == Connectivity::Offline {
+            return cache_item.ok_or(Error::OfflineMode);
+        }
+
+        if let Some(cached_data) = cache_item {
+            Ok(cached_data)
+        } else {
+            let fetched_data = self.fetch(&url).await?;
+            Self::verify_sha256(&url, &fetched_data, expected_sha256)?;
+            Self::persist_in_cache(&cache_key, &fetched_data).await?;
+            Ok(fetched_data)
+        }
+    }
+
+    async fn get_cache_item(&self, key: &Path) -> Result<Option<Vec<u8>>, Error> {
+        if key.exists() {
+            let data = fs::read(key).map_err(|e| Error::Read(key.to_path_buf(), e))?;
+            tracing::trace!(
+                cache_key = %key.display(),
+                // We compute the checksums within the macro invocation so that the computation
+                // does not happen at all when we don't want to log the checksums.
+                md5 = as_hex_string(&Md5::digest(&data)),
+                sha256 = as_hex_string(&Sha256::digest(&data)),
+                "Cache hit"
+            );
+            Ok(Some(data))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn fetch_if_cache_miss(
+        &self,
+        url: &str,
+        cached_data: &[u8],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let request = self.cacheable_request(url, cached_data).await?;
+        let response = self.execute_request(url, request).await?;
+        match response.status() {
+            StatusCode::OK => Ok(Some(response.bytes().await?.to_vec())),
+            StatusCode::NOT_MODIFIED => Ok(None),
+            _ => Err(unexpected_status(url.to_string(), response)),
+        }
+    }
+
+    async fn cacheable_request(&self, url: &str, cached_data: &[u8]) -> Result<Request, Error> {
+        let mut builder = self.authenticated_request_builder(url).await?;
+        let etag_md5: String = as_hex_string(&Md5::digest(cached_data));
+        builder = builder.header(
+            "If-None-Match",
+            HeaderValue::from_str(&format!(r#""{}""#, etag_md5)).unwrap(),
+        );
+        Ok(builder.build()?)
+    }
+
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, Error> {
+        let request = self.authenticated_request_builder(url).await?.build()?;
+        let response = self.execute_request(url, request).await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.bytes().await?.to_vec()),
+            _ => Err(unexpected_status(url.to_string(), response)),
+        }
+    }
+
+    async fn authenticated_request_builder(
         &self,
         url: impl IntoUrl,
-        cache_key: impl AsRef<Path>,
-        cache_hit: bool,
-    ) -> Result<Request, Error> {
-        let cache_key = cache_key.as_ref();
-        let mut req = self.client.get(url);
+    ) -> Result<RequestBuilder, Error> {
+        let mut builder = self.client.get(url);
         if let Some(auth_token) = self.auth_token().await? {
-            req = req.header(AUTHORIZATION, auth_token);
+            builder = builder.header(AUTHORIZATION, auth_token);
         }
-        if cache_hit {
-            let cache_content =
-                fs::read(cache_key).map_err(|e| Error::Read(cache_key.to_path_buf(), e))?;
-            let mut hasher = Md5::new();
-            hasher.update(cache_content);
-            let etag_md5: String = hasher
-                .finalize()
-                .into_iter()
-                .map(|v| format!("{:02x}", v))
-                .collect();
-            req = req.header(
-                "If-None-Match",
-                HeaderValue::from_str(&format!(r#""{}""#, etag_md5)).unwrap(),
-            );
-            tracing::trace!(cache_key = %cache_key.display(), etag = %etag_md5, "Got cached");
+        Ok(builder)
+    }
+
+    async fn execute_request(&self, url: &str, request: Request) -> Result<Response, Error> {
+        let response =
+            self.client
+                .execute(request)
+                .await
+                .map_err(|e| Error::DownloadServerError {
+                    url: url.to_string(),
+                    kind: DownloadServerError::NetworkWithMiddleware(e),
+                })?;
+        tracing::trace!(%url, status = %response.status(), "Response received");
+        Ok(response)
+    }
+
+    async fn persist_in_cache(cache_key: &Path, data: &[u8]) -> Result<(), Error> {
+        if let Some(parent) = cache_key.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::Create(parent.to_path_buf(), e))?;
         }
-        let req_built = req.build()?;
-        Ok(req_built)
+        tokio_fs::write(cache_key, &data)
+            .await
+            .map_err(|e| Error::Write(cache_key.to_path_buf(), e))?;
+        Ok(())
+    }
+
+    fn verify_sha256(url: &str, data: &[u8], expected_sha256: &[u8]) -> Result<(), Error> {
+        let actual_sha256 = Sha256::digest(data).to_vec();
+        if actual_sha256 != *expected_sha256 {
+            return Err(Error::DownloadServerError {
+                url: url.to_string(),
+                kind: DownloadServerError::ChecksumMismatch {
+                    expected: expected_sha256.into(),
+                    actual: actual_sha256,
+                },
+            });
+        }
+        Ok(())
     }
 
     pub(crate) async fn auth_token(&self) -> Result<Option<HeaderValue>, Error> {
@@ -350,6 +426,7 @@ mod tests {
         SAMPLE_AUTH_TOKEN_NAME,
     };
     use criticaltrust::keys::KeyPair;
+    use criticaltrust::manifests::ReleaseArtifactFormat;
     use criticaltrust::signatures::PublicKeysRepository;
     use md5::Md5;
     use reqwest::header::IF_NONE_MATCH;
@@ -365,23 +442,9 @@ mod tests {
         let test_path = test_env.config().paths.cache_dir.join("tester");
         let test_url = test_env.download_server().url("/tester");
 
-        // Does not yet exist
-        let download_server_client = test_env.download_server();
-        let req = download_server_client
-            .cacheable_request(&test_url, &test_path, false)
-            .await
-            .unwrap();
-        assert!(req.headers().get(IF_NONE_MATCH).is_none());
-
         // Create it, so we should include the header
         let test_slug = "Cute dogs with boopable snoots";
-        let mut hasher = Md5::new();
-        hasher.update(test_slug);
-        let hash: String = hasher
-            .finalize()
-            .into_iter()
-            .map(|v| format!("{:02x}", v))
-            .collect();
+        let hash = as_hex_string(&Md5::digest(test_slug));
         let test_hash = HeaderValue::from_str(&format!(r#""{hash}""#)).unwrap();
         if let Some(parent) = test_path.parent() {
             fs::create_dir_all(parent).unwrap()
@@ -390,7 +453,7 @@ mod tests {
         let download_server_client = test_env.download_server();
 
         let req = download_server_client
-            .cacheable_request(&test_url, &test_path, true)
+            .cacheable_request(&test_url, test_slug.as_bytes())
             .await
             .unwrap();
         assert_eq!(req.headers().get(IF_NONE_MATCH), Some(&test_hash));
@@ -517,6 +580,65 @@ mod tests {
                 .get(&expected_missing.public().calculate_id())
                 .is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn test_package_errors_on_unexpected_checksum() {
+        let mut test_env = TestEnvironment::with().download_server().prepare().await;
+
+        let product = "ferrocene";
+        let release = "stable-26.11.0";
+        let package = "rustc";
+
+        let mock_download_server = test_env.mock_download_server();
+        let temp_dir = tempdir().unwrap();
+        let temp_dir_path = temp_dir.path();
+        let input_path = temp_dir_path.join("input");
+        fs::create_dir_all(&input_path).unwrap();
+        fs::write(input_path.join("test"), "").unwrap();
+        let output_path = temp_dir_path.join("output");
+        fs::create_dir_all(&output_path).unwrap();
+        mock_download_server
+            .create_package(package, product, &input_path, &output_path)
+            .await;
+        mock_download_server
+            .create_release(product, release, vec![package], &output_path)
+            .await;
+
+        let expected_checksum = Sha256::digest([]).to_vec();
+        let artifact = ReleaseArtifact {
+            format: ReleaseArtifactFormat::TarXz,
+            size: 0,
+            sha256: expected_checksum.clone(),
+        };
+        let result = test_env
+            .download_server()
+            .package(PackageToDownload {
+                product,
+                release,
+                package,
+                artifact: &artifact,
+            })
+            .await;
+
+        match result {
+            Err(Error::DownloadServerError {
+                url: _,
+                kind: DownloadServerError::ChecksumMismatch { expected, .. },
+            }) => {
+                assert_eq!(expected, expected_checksum);
+            }
+            _ => panic!("unexpected result: {result:#?}"),
+        }
+
+        assert_eq!(
+            {
+                let history = test_env.history().await;
+                let (_, last_res) = history.last().unwrap();
+                last_res.status()
+            },
+            StatusCode::OK,
+        );
     }
 
     async fn assert_auth_failed(test_env: &TestEnvironment) {

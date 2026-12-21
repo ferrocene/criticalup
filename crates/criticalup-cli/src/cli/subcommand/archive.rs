@@ -26,7 +26,7 @@ use crate::{
     Context,
 };
 
-use super::install::DEFAULT_RELEASE_ARTIFACT_FORMAT;
+use super::install::get_packages_to_download;
 
 /// Create a tar archive of the toolchain based on the manifest `criticalup.toml`
 #[derive(Debug, Parser)]
@@ -81,18 +81,14 @@ async fn archive(
 
     // Collect a list of installables
     for product in project_manifest.products() {
-        let product_name = product.name();
-        let release = product.release();
+        let release_manifest_from_server = client
+            .product_release_manifest(product.name(), product.release())
+            .await?;
+        let verified_release_manifest = release_manifest_from_server.signed.into_verified(keys)?;
+        let packages_to_download = get_packages_to_download(product, &verified_release_manifest)?;
 
-        for package in product.packages() {
-            let package_path = client
-                .package(
-                    product_name,
-                    release,
-                    package,
-                    DEFAULT_RELEASE_ARTIFACT_FORMAT,
-                )
-                .await?;
+        for package_to_download in packages_to_download {
+            let package_path = client.package(package_to_download).await?;
             installables.push(package_path);
         }
     }

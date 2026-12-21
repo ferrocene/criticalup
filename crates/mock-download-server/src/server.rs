@@ -110,7 +110,7 @@ impl MockServer {
         product_name: &str,
         input_dir: &Path,
         output_dir: &Path,
-    ) -> Result<(), ()> {
+    ) {
         let mut package = Package {
             product: product_name.to_string(),
             package: package_name.to_string(),
@@ -153,8 +153,6 @@ impl MockServer {
         let mut tar = tar::Builder::new(encoder);
         tar.append_dir_all("", input_dir).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
-
-        Ok(())
     }
 
     /// Create a signed release.
@@ -174,7 +172,7 @@ impl MockServer {
         release_name: &str,
         packages: Vec<&str>,
         output_dir: &Path,
-    ) -> Result<(), ()> {
+    ) {
         let release_manifest = output_dir.join("criticalup-release-manifest.json");
         let mut packages_update: Vec<ReleasePackage> = vec![];
 
@@ -248,8 +246,6 @@ impl MockServer {
                 release_manifest_content.clone(),
             );
         }
-
-        Ok(())
     }
 }
 

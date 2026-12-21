@@ -58,7 +58,9 @@ pub(crate) fn mock_release_manifests() -> Vec<(&'static str, &'static str, Relea
 }
 
 pub(crate) struct TestEnvironment {
-    root: TempDir,
+    _temp_dir: TempDir,
+    root: PathBuf,
+    cache: PathBuf,
     trust_root: PublicKey,
     server: MockServer,
     customer_portal_url: String,
@@ -82,7 +84,11 @@ impl TestEnvironment {
         )
         .unwrap();
 
-        let root = TempDir::new_in(std::env::current_dir().unwrap()).unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().join("root");
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let cache = temp_dir.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
 
         let server_builder = match server {
             Server::FileServer => mock_download_server::Builder::new(file_server_routes),
@@ -90,7 +96,9 @@ impl TestEnvironment {
         };
 
         TestEnvironment {
+            _temp_dir: temp_dir,
             root,
+            cache,
             trust_root: root_keypair.public().clone(),
             server: setup_mock_server(server_builder, root_keypair).await,
             customer_portal_url: "https://customers-test.ferrocene.dev".into(),
@@ -98,12 +106,17 @@ impl TestEnvironment {
     }
 
     pub(crate) fn root(&self) -> &Path {
-        self.root.path()
+        &self.root
+    }
+
+    pub(crate) fn cache(&self) -> &Path {
+        &self.cache
     }
 
     pub(crate) fn cmd(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_criticalup-test"));
-        command.env("CRITICALUP_ROOT", self.root.path());
+        command.env("CRITICALUP_ROOT", self.root());
+        command.env("CRITICALUP_CACHE_DIR", self.cache());
         command.env("CRITICALUP_TEST_DOWNLOAD_SERVER_URL", self.server.url());
         command.env(
             "CRITICALUP_TEST_CUSTOMER_PORTAL_URL",
@@ -295,6 +308,24 @@ macro_rules! assert_output {
         settings.add_filter("cargo-clippy.exe", "cargo-clippy");
 
         settings.add_filter(r"INFO Created project manifest at .+criticalup\.toml", "INFO Created project manifest at /path/to/created/criticalup.toml");
+
+        settings.add_filter(
+            r"from download server .*",
+            "from download server",
+        );
+
+        settings.add_filter(
+            r"http:\/\/127\.0\.0\.1:[0-9]+\/v1\/releases\/ferrocene",
+            r"http://DOWNLOAD_SERVER/releases/ferrocene",
+        );
+
+        // The mock release generation is non-deterministic due to the randomly generated signing
+        // keys, so we assert that we have two SHA256 digests and replace them with deterministic
+        // placeholders.
+        settings.add_filter(
+            r"caused by: Content has an unexpected checksum \(expected [a-f0-9]{64}, got [a-f0-9]{64}\).",
+            r"caused by: Content has an unexpected checksum (expected EXPECTED_CHECKSUM, got ACTUAL_CHECKSUM).",
+        );
 
         settings.bind(|| {
             insta::assert_snapshot!(repr);
